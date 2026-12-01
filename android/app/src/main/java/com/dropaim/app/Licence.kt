@@ -18,6 +18,17 @@ object Licence {
     private const val LIC_FILE = "licence.dat"
     private const val PREFIX = "DROPAIM-V1:"
 
+    enum class Fault {
+        OK,
+        NOT_CONFIGURED,
+        EMPTY,
+        MALFORMED,
+        NOT_A_SIGNATURE,
+        MISMATCH
+    }
+
+    const val CODE_CHARS = 96
+
     fun isConfigured(): Boolean =
         PUBLIC_KEY_B64.length > 40 && !PUBLIC_KEY_B64.startsWith("REPLACE")
 
@@ -36,24 +47,55 @@ object Licence {
         return try { check(ctx, f.readText().trim()) } catch (e: Exception) { false }
     }
 
-    fun activate(ctx: Context, code: String): Boolean {
-        if (!check(ctx, code)) return false
+    fun activate(ctx: Context, code: String): Fault {
+        val fault = diagnose(ctx, code)
+        if (fault != Fault.OK) return fault
         File(ctx.filesDir, LIC_FILE).writeText(code.trim())
         Metrics.log(ctx, "activated", mapOf("device_id" to deviceId(ctx)))
-        return true
+        return Fault.OK
     }
 
-    private fun check(ctx: Context, code: String): Boolean {
-        if (!isConfigured()) return false
+    private fun check(ctx: Context, code: String): Boolean = diagnose(ctx, code) == Fault.OK
+
+    fun diagnose(ctx: Context, raw: String): Fault {
+        if (!isConfigured()) return Fault.NOT_CONFIGURED
+        val code = raw.trim()
+        if (code.isEmpty()) return Fault.EMPTY
+
+        val bytes = try {
+            Base64.decode(code, Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            return Fault.MALFORMED
+        }
+        if (bytes.isEmpty()) return Fault.MALFORMED
+
+        if (!looksLikeDerSignature(bytes)) return Fault.NOT_A_SIGNATURE
+
         return try {
             val spki = Base64.decode(PUBLIC_KEY_B64, Base64.DEFAULT)
             val pk = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(spki))
             val sig = Signature.getInstance("SHA256withECDSA")
             sig.initVerify(pk)
             sig.update((PREFIX + deviceId(ctx)).toByteArray(Charsets.UTF_8))
-            sig.verify(Base64.decode(code.trim(), Base64.DEFAULT))
+            if (sig.verify(bytes)) Fault.OK else Fault.MISMATCH
+        } catch (e: java.security.SignatureException) {
+            Fault.NOT_A_SIGNATURE
         } catch (e: Exception) {
-            false
+
+            Fault.MISMATCH
         }
+    }
+
+    private fun looksLikeDerSignature(b: ByteArray): Boolean =
+        b.size in 8..80 &&
+        b[0] == 0x30.toByte() &&
+        (b[1].toInt() and 0xFF) == b.size - 2 &&
+        b[2] == 0x02.toByte()
+
+    fun shapeOf(raw: String): String {
+        val code = raw.trim()
+        val inner = code.any { it == ' ' || it == '\n' || it == '\r' || it == '\t' }
+        return code.length.toString() + " characters" +
+               (if (inner) ", contains spaces or line breaks" else "")
     }
 }
