@@ -69,25 +69,50 @@ class ActivationActivity : AppCompatActivity() {
         }
         root.addView(input)
 
-        val msg = label("", 14f, "#ff3b55", true)
+        // Left-aligned and wrapping: these messages are now sentences that say
+        // what to do next, not a single centred word.
+        val msg = label("", 13f, "#ff3b55", true).apply { gravity = Gravity.START }
         root.addView(msg)
 
         root.addView(Button(this).apply {
             text = "ACTIVATE"
             setOnClickListener {
                 val code = input.text.toString().trim()
-                when {
-                    !Licence.isConfigured() ->
-                        msg.text = "Build error: no public key compiled in."
-                    code.isEmpty() ->
-                        msg.text = "Enter the activation code."
-                    Licence.activate(this@ActivationActivity, code) -> {
+                when (Licence.activate(this@ActivationActivity, code)) {
+                    Licence.Fault.OK -> {
                         Toast.makeText(this@ActivationActivity, "Activated", Toast.LENGTH_LONG).show()
                         startActivity(Intent(this@ActivationActivity, MainActivity::class.java))
                         finish()
                     }
-                    else ->
-                        msg.text = "Invalid code for this device."
+                    Licence.Fault.NOT_CONFIGURED ->
+                        msg.text = "Build error: no public key compiled into this build. " +
+                                   "It cannot activate at all — this needs a new APK, not a new code."
+                    Licence.Fault.EMPTY ->
+                        msg.text = "Enter the activation code."
+                    // Both damage cases get the same advice, because the fix is
+                    // the same: the characters that arrived are not the
+                    // characters that were issued.
+                    Licence.Fault.MALFORMED, Licence.Fault.NOT_A_SIGNATURE ->
+                        msg.text = "This code is damaged, not wrong.\n\n" +
+                                   "A code is exactly ${Licence.CODE_CHARS} characters and ends in '=='. " +
+                                   "This one is ${Licence.shapeOf(code)}.\n\n" +
+                                   "Codes contain + and / characters, which some chat apps and " +
+                                   "web links turn into spaces. Ask for it again as a plain text " +
+                                   "file and paste it — do not retype it."
+                    // The code is real, so the question is what it was signed
+                    // for. The Device ID is repeated here because that is the
+                    // comparison the operator has to make, and scrolling up to
+                    // do it is how the wrong conclusion gets reached.
+                    Licence.Fault.MISMATCH ->
+                        msg.text = "This code is valid, but not for this device.\n\n" +
+                                   "This device is:  $id\n\n" +
+                                   "Check that is the exact ID the code was issued for. If it is, " +
+                                   "the code was signed with a different key than this build " +
+                                   "carries.\n\n" +
+                                   "Note: the Device ID changes if the app is signed with a " +
+                                   "different key, so an ID read from a debug build will NOT " +
+                                   "match this one. Read the ID from THIS build and have a new " +
+                                   "code issued for it."
                 }
             }
         })
